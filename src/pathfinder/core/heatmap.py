@@ -21,7 +21,8 @@ def trial_numbers(exp: Experiment) -> list[int]:
     return out
 
 
-def day_numbers(exp: Experiment) -> list[int]:
+def day_numbers(exp: Experiment) -> list[Optional[int]]:
+    """Day of each trial (from dates, or the export's own day number), None when unknown."""
     days: dict = {}
     out = []
     for t in exp.trials:
@@ -30,7 +31,7 @@ def day_numbers(exp: Experiment) -> list[int]:
         elif t.day is not None:  # the export's own day number (e.g. EthoVision "Day")
             out.append(t.day)
         else:
-            out.append(0)
+            out.append(None)
     return out
 
 
@@ -40,7 +41,7 @@ def collect_points(exp: Experiment, trials: Optional[tuple[int, int]] = None,
     for t, n, d in zip(exp.trials, trial_numbers(exp), day_numbers(exp)):
         if trials and not (trials[0] <= n <= trials[1]):
             continue
-        if days and d and not (days[0] <= d <= days[1]):
+        if days and d is not None and not (days[0] <= d <= days[1]):
             continue
         if animals is not None and t.animal not in animals:
             continue

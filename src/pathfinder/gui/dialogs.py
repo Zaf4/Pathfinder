@@ -170,7 +170,7 @@ class SettingsDialog(QDialog):
         card.lay.addWidget(cb)
         card.lay.addWidget(label("The “Distance covered” limits below are fixed distances, so they only suit pools "
                                  "close to the size they were set for. Turn this on to grow or shrink them with "
-                                 "the pool diameter you enter in Maze Setup.", "Hint", wrap=True))
+                                 "the pool diameter you enter in Maze Setup. Ideal path error limits are not scaled.", "Hint", wrap=True))
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.addWidget(label("The limits below are for a pool of diameter"), 0, 0)

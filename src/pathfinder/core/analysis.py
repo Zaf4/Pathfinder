@@ -47,7 +47,7 @@ class TrialResult:
     trial: Trial
     index: int            # position in the experiment
     trial_number: int     # n-th trial of this animal
-    day: int              # 1-based day (from dates, or the export's own day number), else 0
+    day: Optional[int]    # 1-based day from dates, or the export's own day number; None if unknown
     strategy: str
     score: object
     metrics: dict
@@ -369,7 +369,7 @@ def analyze(exp: Experiment, geom: Geometry, setup: MazeSetup, params: StrategyP
         if progress:
             progress(idx, len(exp.trials), trial.label)
         trial_num[trial.animal] = trial_num.get(trial.animal, 0) + 1
-        day = 0
+        day = None
         if exp.has_date_info and trial.date is not None:
             day = days.setdefault(trial.date.date(), len(days) + 1)
         elif trial.day is not None:
@@ -431,7 +431,8 @@ def result_rows(exp: Experiment, results: list[TrialResult]):
         if start_col:
             row.append(r.trial.start_position or "")
         # the original wrote round(False, 2) == 0 when entropy was off
-        entropy = round(m["entropy"], 2) if m.get("entropy") is not None else 0
+        e = m.get("entropy")
+        entropy = 0 if e is None else ("" if math.isnan(e) else round(e, 2))
         row.extend([
             f"{r.trial.animal} 0 {r.trial_number}", r.strategy, round(m["ipe"], 2), round(m["velocity"], 2),
             round(m["total_distance"], 2), round(m["dist_avg"], 2), round(m["heading_avg"], 2),

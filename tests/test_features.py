@@ -82,8 +82,8 @@ def test_user_defined_metadata(tmp_path):
     write_xlsx(f)
     assert detect_software(str(f)) == "ethovision"
     [t] = read_ethovision(str(f))
-    assert t.animal == 4993            # from "Mouse ID" (not EthoVision's "Subject ID" 0)
-    assert t.day == 1 and t.trial == 1 and t.start_position == "E"
+    assert t.animal == "4993"          # from "Mouse ID" (not EthoVision's "Subject ID" 0), text as written
+    assert t.day == 1 and t.trial == "1" and t.start_position == "E"
     assert t.name == "Trial     3"
     assert len(t) == len(SWIM) and t.corrupted  # the "-" row is skipped
     assert t.points[0].time == 0 and t.points[0].x == SWIM[0][1]  # Recording time, X/Y center
@@ -112,7 +112,7 @@ def test_no_header_lines_row(tmp_path):
     assert detect_software(str(f)) == "ethovision"
     [t] = read_ethovision(str(f))
     assert len(t) == len(SWIM)  # the units row was skipped, not read as data
-    assert t.animal == 4993 and t.day == 1
+    assert t.animal == "4993" and t.day == 1
 
 
 @pytest.mark.parametrize("delimiter,encoding,ext", [(";", "utf-8", ".txt"), (",", "utf-8-sig", ".csv"),
@@ -122,7 +122,7 @@ def test_text_exports(tmp_path, delimiter, encoding, ext):
     write_text(f, delimiter, encoding)
     assert detect_software(str(tmp_path)) == "ethovision"
     [t] = read_ethovision(str(f))
-    assert t.animal == 12 and t.day == 2 and t.trial == 3 and t.start_position == "N"
+    assert t.animal == "12" and t.day == 2 and t.trial == "3" and t.start_position == "N"
     assert [(p.time, p.x, p.y) for p in t.points] == [(tt, x, y) for tt, x, y in SWIM]
 
 
@@ -143,7 +143,7 @@ def test_days_and_trials_per_mouse_in_results(tmp_path):
                 write_xlsx(tmp_path / f"Trial {mouse}-{n:03d}.xlsx", mouse=mouse, day=day, trial=trial,
                            start="NESW"[n % 4])
     exp = load_experiment("ethovision", str(tmp_path))
-    assert exp.has_day_info and exp.animals == [4993, 4994]
+    assert exp.has_day_info and exp.animals == ["4993", "4994"]
     assert day_numbers(exp) == [1, 1, 2, 2] * 2
     setup = MazeSetup(goal_x=0, goal_y=0, maze_diameter=150)
     res = analyze(exp, resolve_geometry(exp, setup), setup, StrategyParams())
@@ -151,7 +151,7 @@ def test_days_and_trials_per_mouse_in_results(tmp_path):
     assert [r.day for r in res] == [1, 1, 2, 2] * 2
     headers, rows = result_rows(exp, res)
     assert headers[:5] == ["Day", "Trial", "Name", "Animal", "Start position"]
-    assert rows[2][:5][0] == 2 and rows[2][3] == 4993 and rows[2][4] == "W"
+    assert rows[2][:5][0] == 2 and rows[2][3] == "4993" and rows[2][4] == "W"
 
 
 def test_standard_exports_keep_the_original_columns():
@@ -251,3 +251,91 @@ def test_paths_figure():
     assert len(fig.axes[0].lines) == 3  # path + start + end
     fig = paths_figure([([0, 1], [0, 1], "#2E7D32", "Direct Path"), ([1, 2], [1, 0], "#2E7D32", "Direct Path")])
     assert len(fig.axes[0].lines) == 2
+
+
+# ---------------------------------------------------------------- review regressions
+def test_decimal_comma_text_export(tmp_path):
+    f = tmp_path / "t.txt"
+    write_text(f, ";")
+    text = f.read_text()
+    f.write_text(text.replace(".", ","))  # "54.5" -> "54,5" (no other dots in this file)
+    [t] = read_ethovision(str(f))
+    assert [(p.time, p.x, p.y) for p in t.points] == [(tt, x, y) for tt, x, y in SWIM]
+
+
+def test_bomless_utf16_text_export(tmp_path):
+    f = tmp_path / "t.txt"
+    write_text(f, "\t", "utf-16-le")
+    assert detect_software(str(tmp_path)) == "ethovision"
+    [t] = read_ethovision(str(f))
+    assert len(t) == len(SWIM) and t.animal == "12"
+
+
+def test_text_ids_keep_leading_zeros(tmp_path):
+    f = tmp_path / "t.csv"
+    write_text(f, ",", mouse="0123")
+    [t] = read_ethovision(str(f))
+    assert t.animal == "0123"
+
+
+def test_xlsx_and_text_copy_of_same_trial_count_once(tmp_path):
+    write_xlsx(tmp_path / "t1.xlsx")
+    write_text(tmp_path / "t1.txt")
+    (tmp_path / "summary.xls").write_bytes(b"not read")
+    assert [Path(p).name for p in files_for("ethovision", str(tmp_path))] == ["t1.xlsx"]
+
+
+def test_metadata_scanned_up_to_header_lines_like_the_original(tmp_path):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in [["Number of header lines:", 4], ["Trial time", "Recording time", "X center", "Y center"],
+              ["Animal ID", "m1"], ["Trial", 2]]:
+        ws.append(r)
+    for t, x, y in SWIM:
+        ws.append([t, t, x, y])
+    wb.save(tmp_path / "a.xlsx")
+    [t] = read_ethovision(str(tmp_path / "a.xlsx"))
+    assert t.animal == "m1" and t.trial == 2 and len(t) == len(SWIM)
+
+
+def test_unlabelled_header_count_is_used(tmp_path):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in [["Anzahl der Kopfzeilen:", 4], ["Animal ID", "m1"], ["Trial time", "Recording time", "X center",
+                                                                     "Y center"], ["s", "s", "cm", "cm"]]:
+        ws.append(r)
+    for t, x, y in SWIM:
+        ws.append([t, t, x, y])
+    wb.save(tmp_path / "a.xlsx")
+    [t] = read_ethovision(str(tmp_path / "a.xlsx"))
+    assert t.animal == "m1" and len(t) == len(SWIM) and not t.corrupted
+
+
+def test_custom_sheet_with_x_y_center_but_no_time_is_not_ethovision(tmp_path):
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["X center", "Y center", "frame"])
+    ws.append([1, 2, 3])
+    wb.save(tmp_path / "a.xlsx")
+    assert detect_software(str(tmp_path / "a.xlsx")) == "custom"
+
+
+def test_entropy_skips_missing_positions():
+    from pathfinder.core.entropy import trial_entropy
+    from pathfinder.core.models import Datapoint, Trial
+    t = Trial(points=[Datapoint(0, 1, 0), Datapoint(1, float("nan"), 0), Datapoint(2, -1, 0),
+                      Datapoint(3, 0, 1), Datapoint(4, 0, -1)])
+    assert trial_entropy(t, 0, 0) == pytest.approx(0.5 * math.log(0.25))
+
+
+def test_day_zero_counts_as_a_day(tmp_path):
+    for n, day in enumerate((0, 0, 1)):
+        write_xlsx(tmp_path / f"t{n}.xlsx", day=day, trial=n + 1)
+    exp = load_experiment("ethovision", str(tmp_path))
+    assert day_numbers(exp) == [0, 0, 1]
+    setup = MazeSetup(goal_x=0, goal_y=0, maze_diameter=150)
+    res = analyze(exp, resolve_geometry(exp, setup), setup, StrategyParams())
+    assert [r.day for r in res] == [0, 0, 1]

@@ -41,5 +41,10 @@ def entropy(xs: Iterable[float], ys: Iterable[float], goal_x: float, goal_y: flo
 
 
 def trial_entropy(trial, goal_x: float, goal_y: float) -> float:
-    """Entropy of every recorded position of a trial (the original passed the whole trial)."""
-    return entropy([float(p.x) for p in trial], [float(p.y) for p in trial], goal_x, goal_y)
+    """Entropy of every recorded position of a trial (the original passed the whole trial).
+
+    Positions with a missing X or Y (empty cells read as NaN) are left out; MATLAB would refuse them.
+    """
+    pts = [(float(p.x), float(p.y)) for p in trial]
+    pts = [(x, y) for x, y in pts if math.isfinite(x) and math.isfinite(y)]
+    return entropy([x for x, _ in pts], [y for _, y in pts], goal_x, goal_y)

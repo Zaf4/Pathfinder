@@ -299,7 +299,7 @@ class ResultsPage(QWidget):
         self.trend.draw_idle()
 
     def _fill_table(self, results):
-        has_day = any(r.day for r in results)
+        has_day = any(r.day is not None for r in results)
         has_entropy = any(r.metrics.get("entropy") is not None for r in results)
         heads = (["Day"] if has_day else []) + ["Trial", "Animal / file", "Strategy", "Score", "Latency (s)",
                                                 "Distance", "Velocity", "IPE", "Heading error (°)"]
@@ -318,7 +318,7 @@ class ResultsPage(QWidget):
                     (f"{m['total_distance']:.0f}", m["total_distance"]), (f"{m['velocity']:.1f}", m["velocity"]),
                     (f"{m['ipe']:.0f}", m["ipe"]), (f"{m['heading_avg']:.1f}", m["heading_avg"])]
             if has_day:
-                vals.insert(0, (r.day or "", r.day or 0))
+                vals.insert(0, ("" if r.day is None else r.day, -1 if r.day is None else r.day))
             if has_entropy:
                 e = m.get("entropy")
                 vals.append(("" if e is None else f"{e:.2f}", -1e9 if e is None else e))
@@ -350,7 +350,7 @@ class ResultsPage(QWidget):
         r = self._result_at(cur)
         if not r:
             return
-        day = f"day {r.day} · " if r.day else ""
+        day = f"day {r.day} · " if r.day is not None else ""
         self.path_title.setText(f"{r.trial.label} · {day}trial {r.trial_number}: {r.final_strategy}")
         self.path_view.set_path(r.xs, r.ys, STRATEGY_COLOURS.get(r.final_strategy))
 
@@ -374,7 +374,7 @@ class ResultsPage(QWidget):
     def _setup_heatmap_controls(self):
         exp = self.state.experiment
         nums = trial_numbers(exp) or [1]
-        days = [d for d in day_numbers(exp) if d]
+        days = [d for d in day_numbers(exp) if d is not None]
         for w in (self.h_tfrom, self.h_tto, self.h_dfrom, self.h_dto, self.h_animal):
             w.blockSignals(True)
         self.h_tfrom.setRange(1, max(nums))
@@ -386,10 +386,14 @@ class ResultsPage(QWidget):
         for w in (self.day_label, self.day_to_label, self.h_dfrom, self.h_dto):
             w.setVisible(has_days)
         if has_days:
-            self.h_dfrom.setRange(1, max(days))
-            self.h_dto.setRange(1, max(days))
-            self.h_dfrom.setValue(1)
+            self.h_dfrom.setRange(min(days), max(days))
+            self.h_dto.setRange(min(days), max(days))
+            self.h_dfrom.setValue(min(days))
             self.h_dto.setValue(max(days))
+        # a swim picked in an earlier analysis means nothing here
+        self.h_trial.blockSignals(True)
+        self.h_trial.clear()
+        self.h_trial.blockSignals(False)
         self.h_animal.clear()
         self.h_animal.addItem("All animals", None)
         for a in exp.animals:
@@ -404,7 +408,7 @@ class ResultsPage(QWidget):
             r = self.h_trial.currentData()
             if r is not None:
                 r = self.sets[self.current][2][r]
-                day = f" · day {r.day}" if r.day else ""
+                day = f" · day {r.day}" if r.day is not None else ""
                 return f"{r.trial.label}{day} · trial {r.trial_number} · {r.final_strategy}"
         parts = [f"Trials {self.h_tfrom.value()}–{self.h_tto.value()}"]
         if self._has_days:
@@ -424,7 +428,7 @@ class ResultsPage(QWidget):
         for i, r in enumerate(results):
             if not (t0 <= r.trial_number <= t1):
                 continue
-            if self._has_days and r.day and not (d0 <= r.day <= d1):
+            if self._has_days and r.day is not None and not (d0 <= r.day <= d1):
                 continue
             if a is not None and r.trial.animal != a:
                 continue
@@ -441,7 +445,7 @@ class ResultsPage(QWidget):
         self.h_trial.addItem(f"All matching swims ({len(idxs)})", None)
         for i in idxs:
             r = results[i]
-            day = f"day {r.day} · " if r.day else ""
+            day = f"day {r.day} · " if r.day is not None else ""
             self.h_trial.addItem(f"{r.trial.label} · {day}trial {r.trial_number} — {r.final_strategy}", i)
         pos = self.h_trial.findData(keep) if keep is not None else 0
         self.h_trial.setCurrentIndex(max(0, pos))
