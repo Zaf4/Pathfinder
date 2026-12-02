@@ -16,7 +16,7 @@ from .dialogs import ColumnPickerDialog, show_error
 from .state import AppState
 from .widgets import Banner, Card, Worker, hbox, label
 
-DATA_FILTER = "Tracking data (*.csv *.xlsx *.xls);;All files (*)"
+DATA_FILTER = "Tracking data (*.csv *.xlsx *.xls *.txt);;All files (*)"
 
 
 class DropZone(QFrame):
@@ -219,7 +219,7 @@ class DataPage(QWidget):
         self.state.custom = None
         if sw is None:
             show_error(self, "No tracking data here",
-                       "Pathfinder couldn't find any .csv or .xlsx files in this location.")
+                       "Pathfinder couldn't find any .csv, .xlsx or EthoVision .txt files in this location.")
             return
         self.detect_note.setText("Detected automatically" if sw != "custom" else
                                  "Unknown layout. Choose the X, Y and time columns.")

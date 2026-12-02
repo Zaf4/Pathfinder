@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +28,7 @@ class MazeSetup:
     chaining_width: float = 25.0   # annulus width, data units
     thigmotaxis_zone: float = 15.0  # data units
     truncate_at_goal: bool = False
+    calculate_entropy: bool = False  # off by default, as in the original
     extra_goals: list[Goal] = field(default_factory=list)
 
     @property
@@ -103,6 +104,17 @@ class StrategyParams:
     useScanning: bool = True
     useRandom: bool = True
     useThigmotaxis: bool = True
+    # Off by default, so results match the published method. When on, every "Distance covered"
+    # limit is multiplied by (your pool diameter / referencePoolDiameter).
+    scaleDistancesToPool: bool = False
+    referencePoolDiameter: float = 150.0
+
+    def for_pool(self, maze_diameter: float) -> "StrategyParams":
+        """The thresholds to use for a pool of this diameter."""
+        if not self.scaleDistancesToPool or not self.referencePoolDiameter or not maze_diameter:
+            return self
+        k = float(maze_diameter) / float(self.referencePoolDiameter)
+        return replace(self, **{name: getattr(self, name) * k for name in DISTANCE_FIELDS})
 
     def is_default(self) -> bool:
         return self == StrategyParams()
@@ -120,6 +132,10 @@ class StrategyParams:
         except Exception:  # noqa: BLE001 - missing/corrupt settings fall back to defaults
             return cls()
 
+
+# "Distance covered" limits, in data units. Scaled together by StrategyParams.for_pool().
+DISTANCE_FIELDS = ("directedSearchMaxDistance", "focalMinDistance", "focalMaxDistance",
+                   "semiFocalMinDistance", "semiFocalMaxDistance", "thigmoMinDistance")
 
 # Layout of the Settings window: strategy -> (enable flag, [(field, label, unit), ...])
 PARAM_GROUPS = [

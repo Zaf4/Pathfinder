@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from .entropy import trial_entropy
 from .models import Experiment, Trial
 from .params import MazeSetup, StrategyParams
 
@@ -46,7 +47,7 @@ class TrialResult:
     trial: Trial
     index: int            # position in the experiment
     trial_number: int     # n-th trial of this animal
-    day: int              # 1-based day (date data only, else 0)
+    day: int              # 1-based day (from dates, or the export's own day number), else 0
     strategy: str
     score: object
     metrics: dict
@@ -358,6 +359,7 @@ def analyze(exp: Experiment, geom: Geometry, setup: MazeSetup, params: StrategyP
     small_zone = radius - math.ceil(thigmo / 2)
     full_zone = radius - thigmo
 
+    params = params.for_pool(geom.maze_diameter)  # scales distance limits when that option is on
     results = []
     trial_num: dict = {}
     days: dict = {}
@@ -370,9 +372,14 @@ def analyze(exp: Experiment, geom: Geometry, setup: MazeSetup, params: StrategyP
         day = 0
         if exp.has_date_info and trial.date is not None:
             day = days.setdefault(trial.date.date(), len(days) + 1)
+        elif trial.day is not None:
+            day = trial.day
         m, xs, ys = calculate_values(trial, geom.goal_x, geom.goal_y, geom.centre_x, geom.centre_y, corridor,
                                      chaining, full_zone, small_zone, radius, geom.goal_diameter,
                                      truncate=setup.truncate_at_goal)
+        if setup.calculate_entropy:
+            # like the original, over the whole swim (not truncated at the goal)
+            m["entropy"] = trial_entropy(trial, geom.goal_x, geom.goal_y)
         strategy, score = classify(m, radius, params)
         results.append(TrialResult(trial, idx, trial_num[trial.animal], day, strategy, score, m, xs, ys))
     if progress:
@@ -390,13 +397,20 @@ CSV_HEADERS = ["Trial Code", "Strategy", "IPE", "Velocity", "Distance covered", 
 def result_rows(exp: Experiment, results: list[TrialResult]):
     """Header + rows in the same column layout as the original results CSV."""
     headers = []
+    # Extra columns only appear when the data has them, so the original layout is unchanged otherwise.
+    day_col = not exp.has_date_info and exp.has_day_info
+    start_col = exp.has_start_positions
     if exp.has_date_info:
         headers.extend(["Date", "Time", "Day"])
+    if day_col:
+        headers.append("Day")
     headers.append("Trial")
     if exp.has_trial_names:
         headers.append("Name")
     if exp.has_animal_names:
         headers.append("Animal")
+    if start_col:
+        headers.append("Start position")
     headers.extend(CSV_HEADERS)
     rows = []
     for r in results:
@@ -407,15 +421,21 @@ def result_rows(exp: Experiment, results: list[TrialResult]):
             # FIX: the original wrote these headers but never the values, shifting every column.
             d = r.trial.date
             row.extend([d.strftime("%Y-%m-%d") if d else "", d.strftime("%H:%M") if d else "", r.day])
+        if day_col:
+            row.append(r.trial.day if r.trial.day is not None else "")
         row.append(r.trial_number)
         if exp.has_trial_names:
             row.append(r.trial.name)
         if exp.has_animal_names:
             row.append(r.trial.animal)
+        if start_col:
+            row.append(r.trial.start_position or "")
+        # the original wrote round(False, 2) == 0 when entropy was off
+        entropy = round(m["entropy"], 2) if m.get("entropy") is not None else 0
         row.extend([
             f"{r.trial.animal} 0 {r.trial_number}", r.strategy, round(m["ipe"], 2), round(m["velocity"], 2),
             round(m["total_distance"], 2), round(m["dist_avg"], 2), round(m["heading_avg"], 2),
-            round(m["percent_traversed"], 2), round(m["latency"], 2), r.score, m["initial_heading"], 0,
+            round(m["percent_traversed"], 2), round(m["latency"], 2), r.score, m["initial_heading"], entropy,
             round(m["centroid_avg"], 2), round(m["centre_avg"], 2), round(m["corridor_avg"], 2),
             round(m["annulus"] / i, 2), round(m["small_thigmo"] / i, 2), round(m["full_thigmo"] / i, 2),
             r.manual_strategy,

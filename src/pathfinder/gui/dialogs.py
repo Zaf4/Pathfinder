@@ -160,6 +160,35 @@ class SettingsDialog(QDialog):
         bl = QVBoxLayout(body)
         bl.setContentsMargins(0, 4, 8, 4)
         bl.setSpacing(10)
+
+        # pool size: scale every "Distance covered" limit with the pool
+        card = Card(padding=14, spacing=8)
+        cb = QCheckBox("Scale distance limits to my pool size")
+        cb.setObjectName("SectionTitle")
+        cb.setStyleSheet("font-weight: 600; font-size: 14px;")
+        self.toggles["scaleDistancesToPool"] = cb
+        card.lay.addWidget(cb)
+        card.lay.addWidget(label("The “Distance covered” limits below are fixed distances, so they only suit pools "
+                                 "close to the size they were set for. Turn this on to grow or shrink them with "
+                                 "the pool diameter you enter in Maze Setup.", "Hint", wrap=True))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.addWidget(label("The limits below are for a pool of diameter"), 0, 0)
+        ref = QDoubleSpinBox()
+        ref.setRange(1, 1_000_000)
+        ref.setDecimals(1)
+        ref.setFixedWidth(120)
+        ref.setAlignment(Qt.AlignRight)
+        self.inputs["referencePoolDiameter"] = ref
+        grid.addWidget(ref, 0, 1)
+        u = label("data units", "Hint")
+        u.setFixedWidth(120)
+        grid.addWidget(u, 0, 2)
+        grid.setColumnStretch(0, 1)
+        card.lay.addLayout(grid)
+        cb.toggled.connect(lambda on, g=grid: self._enable(g, on))
+        bl.addWidget(card)
+
         for title, flag, items in PARAM_GROUPS:
             card = Card(padding=14, spacing=8)
             cb = QCheckBox(title)

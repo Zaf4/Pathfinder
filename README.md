@@ -54,11 +54,11 @@ pathfinder
 
 ## How to use it
 
-1. **Data**: drag a folder of trials onto the window, or click **Choose Folder…**. Pathfinder recognizes EthoVision (`.xlsx`), ANY-maze, WaterMaze and ezTrack (`.csv`) exports by itself. For any other table, choose **Custom columns** under *Recorded with* and click the X, Y and time columns.
+1. **Data**: drag a folder of trials onto the window, or click **Choose Folder…**. Pathfinder recognizes EthoVision (`.xlsx`, or `.txt`/`.csv` text exports), ANY-maze, WaterMaze and ezTrack (`.csv`) exports by itself. For any other table, choose **Custom columns** under *Recorded with* and click the X, Y and time columns.
    ![Data](docs/screenshots/light-2-data.png)
 2. **Maze**: click **Detect Pool and Goal From My Data**, or type the values. Pathfinder finds the platform from where the trials ended. You can also drag the goal on the pool picture. The amber band shows the corridor used for "directed" strategies, and the ring shows the chaining zone. Add extra goals if your experiment had a reversal.
    ![Maze](docs/screenshots/light-3-maze.png)
-3. **Analyze**: you get a summary, a per-trial table with the swim path of each trial, and heatmaps you can filter by trial, day or animal.
+3. **Analyze**: you get a summary, a per-trial table with the swim path of each trial, and heatmaps or swim-path plots (all matching swims, or one at a time) you can filter by trial, day or animal.
    ![Results](docs/screenshots/light-4-summary.png)
    ![Heatmap](docs/screenshots/light-6-heatmap.png)
 
@@ -94,7 +94,12 @@ Light and dark mode follow your system setting.
   - The start marker was drawn at a fixed position.
   - The ROI list duplicated itself when reopened.
   - Number fields changed when you scrolled over them.
-- Not included (yet): the optional entropy calculation, which needs MATLAB/Octave.
+  - EthoVision exports were read from fixed column positions; time and X/Y are now found by name, so exports with other variables selected are read correctly.
+- Additions (all off or invisible unless your data or settings use them, so default results match the published method):
+  - EthoVision: the animal is also read from user-defined variables such as *Mouse ID*, and *Day*, *Trial per day* and *Start position* are used when present. Trial numbers then count per animal, and the day filter works. Text exports (`.txt`/`.csv`, UTF-8 or UTF-16) are read too.
+  - Entropy (Maei et al. 2009) is calculated in Python, no MATLAB/Octave needed. Tick *Calculate entropy* on the Maze step.
+  - *Scale distance limits to my pool size* (in the thresholds window) grows or shrinks the “Distance covered” limits with your pool diameter.
+  - The heatmap tab can also show swim paths, coloured by strategy, for all matching swims or one at a time.
 
 ## Citing
 

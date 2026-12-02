@@ -246,3 +246,46 @@ def test_menus_have_working_actions(qtbot, win):
     acts["Select All"].trigger()
     acts["Copy"].trigger()
     assert QApplication.clipboard().text() == le.text()
+
+
+def test_swim_paths_view_and_entropy(qtbot, win):
+    load(qtbot, win, FIX / "eztrack")
+    win.go(1)
+    mp = win.maze_page
+    mp.maze_d.setValue(150)
+    mp.gx.setValue(30)
+    mp.gy.setValue(30)
+    mp.entropy.setChecked(True)
+    assert win.state.setup.calculate_entropy
+    run(qtbot, win)
+    rows = list(csv.DictReader(open(win.state.output_dir / "strategies.csv")))
+    assert all(float(r["Entropy"]) != 0 for r in rows)
+    rp = win.results_page
+    heads = [rp.model.headerData(c, Qt.Horizontal) for c in range(rp.model.columnCount())]
+    assert heads[-1] == "Entropy"
+
+    rp.h_mode.setCurrentIndex(rp.h_mode.findData("paths"))
+    assert rp.h_trial.count() == 15  # "All matching swims" + 14 swims
+    assert len(rp.h_canvas.figure.axes[0].lines) == 14
+    rp.h_trial.setCurrentIndex(3)
+    assert len(rp.h_canvas.figure.axes[0].lines) == 3  # one path + start + end
+    picked = rp.h_trial.currentData()
+    rp.h_tto.setValue(rp.h_tto.value())  # filters redraw; the picked swim stays picked
+    assert rp.h_trial.currentData() == picked
+    rp.h_mode.setCurrentIndex(rp.h_mode.findData("heatmap"))
+    assert not rp.h_trial.isVisibleTo(rp)
+    mp.entropy.setChecked(False)
+
+
+def test_settings_scale_to_pool(qtbot, win):
+    from pathfinder.gui.dialogs import SettingsDialog
+    dlg = SettingsDialog(win.state.params, win)
+    assert not dlg.toggles["scaleDistancesToPool"].isChecked()
+    assert not dlg.inputs["referencePoolDiameter"].isEnabled()
+    dlg.toggles["scaleDistancesToPool"].setChecked(True)
+    assert dlg.inputs["referencePoolDiameter"].isEnabled()
+    dlg.inputs["referencePoolDiameter"].setValue(120)
+    dlg._save()
+    win.state.set_params(dlg.params)
+    assert win.state.params.scaleDistancesToPool and win.state.params.referencePoolDiameter == 120
+    assert "custom" in win.maze_page.thresholds.text()

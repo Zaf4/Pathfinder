@@ -46,13 +46,18 @@ def _visible(name: str) -> bool:
     return not (name.startswith(".") or name.startswith("~$"))
 
 
-def find_files(directory: str | os.PathLike, pattern: str) -> list[str]:
+def _walk(directory: str | os.PathLike, keep: Callable[[str, str], bool]) -> list[str]:
     out = []
     for root, _dirs, files in os.walk(directory):
         for basename in sorted(files):
-            if fnmatch.fnmatch(basename, pattern) and _visible(basename):
-                out.append(os.path.join(root, basename))
+            full = os.path.join(root, basename)
+            if _visible(basename) and keep(basename, full):
+                out.append(full)
     return out
+
+
+def find_files(directory: str | os.PathLike, pattern: str) -> list[str]:
+    return _walk(directory, lambda basename, _full: fnmatch.fnmatch(basename, pattern))
 
 
 def files_for(software: str, path: str | os.PathLike, custom_ext: str = ".csv") -> list[str]:
@@ -61,7 +66,13 @@ def files_for(software: str, path: str | os.PathLike, custom_ext: str = ".csv") 
     if os.path.isfile(path):
         return [path]
     if software == "ethovision":
-        pattern = "*.xlsx"
+        # FIX: the original only read .xlsx. Also take .xls, and text exports (.csv/.txt) that start
+        # with EthoVision's "Number of header lines" row (so stray results files are left alone).
+        def keep(basename, full):
+            if fnmatch.fnmatch(basename, "*.xlsx") or fnmatch.fnmatch(basename, "*.xls"):
+                return True
+            return basename.lower().endswith(ETHOVISION_TEXT_EXTS) and looks_like_ethovision_text(full)
+        return _walk(path, keep)
     elif software == "custom":
         pattern = "*" + custom_ext  # FIX: original only looked for .csv
     else:
@@ -83,33 +94,199 @@ def _hms_to_seconds(t: str) -> float:
     return float(t)
 
 
-def read_ethovision(filename: str) -> list[Trial]:
+# ---------------------------------------------------------------- EthoVision
+ETHOVISION_TEXT_EXTS = (".csv", ".txt")
+
+# Column names, in order of preference. The original read time/X/Y from fixed positions 1/2/3,
+# which in a standard export are "Recording time", "X center" and "Y center", so those come first.
+_ETHO_TIME = ("recording time", "trial time", "time")
+_ETHO_X = ("x center", "x centre", "x")
+_ETHO_Y = ("y center", "y centre", "y")
+
+# Labs record the animal in their own "user-defined independent variable", so it can have several names.
+# EthoVision's own "Subject name"/"Subject ID" are the arena's subject slot ("Subject 1", 0), not the animal.
+_ETHO_ANIMAL_ALIASES = ("MOUSE ID", "MOUSE", "RAT ID", "RAT", "ANIMAL", "ANIMAL NUMBER", "ANIMAL NAME")
+_ETHO_DAY = ("DAY",)
+_ETHO_TRIAL_ALIASES = ("TRIAL PER DAY", "TRIAL OF DAY", "TRIAL NUMBER")
+_ETHO_START = ("START POSITION", "START LOCATION", "START", "RELEASE POSITION")
+
+
+def _read_text_rows(filename: str) -> list[list[str]]:
+    """Rows of an EthoVision text export (.csv/.txt; comma, semicolon or tab; UTF-8 or UTF-16)."""
+    raw = Path(filename).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+    lines = text.splitlines()
+    if not lines:
+        return []
     try:
-        sheet = pd.read_excel(filename, header=None)
+        dialect = csv.Sniffer().sniff(lines[0], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = list(csv.reader(lines, dialect))  # blank rows stay: "Number of header lines" counts them
+    while rows and not any(c.strip() for c in rows[-1]):
+        rows.pop()
+    return rows
+
+
+def _ethovision_rows(filename: str) -> list[list]:
+    if filename.lower().endswith(ETHOVISION_TEXT_EXTS):
+        try:
+            return _read_text_rows(filename)
+        except OSError as e:
+            raise ReadError(f"Could not open {Path(filename).name}: {e}") from e
+    try:
+        return pd.read_excel(filename, header=None).values.tolist()
     except Exception as e:  # noqa: BLE001
         raise ReadError(f"Could not open Excel file {Path(filename).name}: {e}") from e
+
+
+def _cell(row: list, i: int):
+    return row[i] if i < len(row) else None
+
+
+def _label(v) -> str:
+    """Normalised metadata/column label: 'Mouse ID:' -> 'MOUSE ID'."""
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return ""
+    return str(v).strip().rstrip(":").strip().upper()
+
+
+def _plain(v):
+    """Metadata value as written: 4993.0 -> 4993, ' E ' -> 'E'."""
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, str):
+        v = v.strip()
+        try:
+            f = float(v)
+            return int(f) if f.is_integer() else v
+        except ValueError:
+            return v
+    return v
+
+
+def _is_number(v) -> bool:
     try:
-        header_lines = int(sheet.iloc[0, 1])
-    except Exception as e:  # noqa: BLE001
-        raise ReadError(f"{Path(filename).name} does not look like an EthoVision export "
-                        "(no 'Number of header lines' in the first row).") from e
+        float(v)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _find_column(names: list[str], wanted: tuple[str, ...]) -> Optional[int]:
+    for w in wanted:
+        if w in names:
+            return names.index(w)
+    return None
+
+
+def looks_like_ethovision_text(filename: str) -> bool:
+    try:
+        with open(filename, "rb") as f:
+            head = f.read(400)
+    except OSError:
+        return False
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        head = head.decode("utf-16", errors="ignore").encode()
+    return b"number of header lines" in head.lower().replace(b"\x00", b"")
+
+
+def read_ethovision(filename: str) -> list[Trial]:
+    rows = _ethovision_rows(filename)
+    name = Path(filename).name
+    if not rows:
+        raise ReadError(f"{name} is empty.")
+
+    # "Number of header lines" is normally the first row; its value says where the data starts.
+    header_lines = None
+    if _label(_cell(rows[0], 0)).startswith("NUMBER OF HEADER LINES"):
+        try:
+            header_lines = int(float(_cell(rows[0], 1)))
+        except (TypeError, ValueError):
+            header_lines = None
+
+    # FIX: the original took time/X/Y from fixed columns 1/2/3, which silently reads the wrong data
+    # when an export has other variables selected or in another order. Find them by name instead.
+    name_row = None
+    for r in range(min(len(rows), header_lines or 300)):
+        labels = [_label(c).lower() for c in rows[r]]
+        if _find_column(labels, _ETHO_X) is not None and _find_column(labels, _ETHO_Y) is not None:
+            name_row = r
+            break
+    if header_lines is None and name_row is None:
+        raise ReadError(f"{name} does not look like an EthoVision export "
+                        "(no 'Number of header lines' row and no 'X center' / 'Y center' columns).")
+
+    if name_row is not None:
+        labels = [_label(c).lower() for c in rows[name_row]]
+        t_col, x_col, y_col = (_find_column(labels, _ETHO_TIME), _find_column(labels, _ETHO_X),
+                               _find_column(labels, _ETHO_Y))
+        if t_col is None:
+            raise ReadError(f"{name} has no time column ('Recording time' or 'Trial time'). "
+                            "Include it when exporting from EthoVision.")
+    else:  # very old exports without column names: the original fixed positions
+        t_col, x_col, y_col = 1, 2, 3
+
+    if header_lines is not None:
+        data_start = header_lines
+    else:
+        data_start = name_row + 1
+        # skip the units row ("s", "s", "cm", "cm") that follows the column names
+        if data_start < len(rows) and not any(_is_number(_cell(rows[data_start], c)) for c in (t_col, x_col, y_col)):
+            data_start += 1
+
     trial = Trial(source=filename)
-    for row in range(1, header_lines):
-        key = str(sheet.iloc[row, 0]).upper()
+    meta_end = name_row if name_row is not None else header_lines
+    extra: dict[str, object] = {}
+    for row in range(1, meta_end):
+        key_raw = _cell(rows[row], 0)
+        value = _cell(rows[row], 1)
+        key = str(key_raw).upper()
+        # the original matched these three labels exactly; kept as-is so results don't change
         if key == "TRIAL NAME":
-            trial.name = sheet.iloc[row, 1]
+            trial.name = value
         elif key == "ANIMAL ID":
-            trial.animal = sheet.iloc[row, 1]
+            trial.animal = value
         elif key == "TRIAL":
-            trial.trial = sheet.iloc[row, 1]
-    for row in range(header_lines, len(sheet)):
-        time, x, y = sheet.iloc[row, 1], sheet.iloc[row, 2], sheet.iloc[row, 3]
+            trial.trial = value
+        if value is None or (isinstance(value, float) and math.isnan(value)) or str(value).strip() == "":
+            continue
+        k = _label(key_raw)
+        for group in (_ETHO_ANIMAL_ALIASES, _ETHO_DAY, _ETHO_TRIAL_ALIASES, _ETHO_START):
+            if k in group:
+                # the first name in each group wins when an export has several of them
+                prev = extra.get(group[0])
+                if prev is None or group.index(k) < prev[0]:
+                    extra[group[0]] = (group.index(k), value)
+    if trial.animal is None and _ETHO_ANIMAL_ALIASES[0] in extra:
+        trial.animal = _plain(extra[_ETHO_ANIMAL_ALIASES[0]][1])
+    if trial.trial is None and _ETHO_TRIAL_ALIASES[0] in extra:
+        trial.trial = _plain(extra[_ETHO_TRIAL_ALIASES[0]][1])
+    if _ETHO_DAY[0] in extra:
+        try:
+            trial.day = int(float(extra[_ETHO_DAY[0]][1]))
+        except (TypeError, ValueError):
+            trial.day = None
+    if _ETHO_START[0] in extra:
+        trial.start_position = str(_plain(extra[_ETHO_START[0]][1]))
+
+    for row in range(data_start, len(rows)):
+        r = rows[row]
+        if isinstance(r, list) and r and all(isinstance(c, str) and not c.strip() for c in r):
+            continue  # blank line in a text export
+        time, x, y = _cell(r, t_col), _cell(r, x_col), _cell(r, y_col)
         if time == "NaN" or x == "NaN" or y == "NaN":
             trial.corrupted = True
             continue
         try:
             trial.append(Datapoint(float(time), float(x), float(y)))
-        except ValueError:
+        except (TypeError, ValueError):
             trial.corrupted = True
     return [trial]
 
@@ -274,11 +451,13 @@ def custom_ext_in(directory) -> str:
 def _first_file(path: str) -> Optional[str]:
     if os.path.isfile(path):
         return path
-    for pat in ("*.xlsx", "*.csv"):
+    for pat in ("*.xlsx", "*.xls", "*.csv"):
         found = find_files(path, pat)
         if found:
             return found[0]
-    return None
+    # .txt only when it is an EthoVision text export (not a README or notes)
+    found = [f for f in find_files(path, "*.txt") if looks_like_ethovision_text(f)]
+    return found[0] if found else None
 
 
 def detect_software(path: str | os.PathLike) -> Optional[str]:
@@ -293,10 +472,17 @@ def detect_software(path: str | os.PathLike) -> Optional[str]:
     ext = os.path.splitext(fn)[1].lower()
     try:
         if ext in (".xlsx", ".xls"):
-            sheet = pd.read_excel(fn, header=None, nrows=3)
+            sheet = pd.read_excel(fn, header=None, nrows=300)
             if str(sheet.iloc[0, 0]).strip().lower().startswith("number of header lines"):
                 return "ethovision"
+            # FIX: EthoVision sheets whose first row was edited still have the "X center"/"Y center" names
+            for row in sheet.values.tolist():
+                labels = [_label(c).lower() for c in row]
+                if "x center" in labels and "y center" in labels:
+                    return "ethovision"
             return "custom"
+        if looks_like_ethovision_text(fn):  # FIX: EthoVision text exports
+            return "ethovision"
         with open(fn, newline="", errors="replace") as f:
             head = f.read(4096)
         dialect = csv.Sniffer().sniff(head.splitlines()[0] if head else ",", delimiters=";,\t")

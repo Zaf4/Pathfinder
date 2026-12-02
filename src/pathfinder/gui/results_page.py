@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QHeaderView, QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core.analysis import write_csv
-from ..core.heatmap import collect_points, day_numbers, heatmap_figure, trial_numbers
+from ..core.heatmap import collect_points, day_numbers, heatmap_figure, paths_figure, trial_numbers
 from ..core.params import STRATEGIES, STRATEGY_COLOURS
 from . import theme
 from .dialogs import ReviewDialog
@@ -142,6 +142,13 @@ class ResultsPage(QWidget):
         lay.setSpacing(16)
         ctl = Card(padding=16)
         ctl.setFixedWidth(300)
+        ctl.lay.addWidget(label("Show", "SectionTitle"))
+        self.h_mode = QComboBox()
+        self.h_mode.addItem("Heatmap (where animals spent time)", "heatmap")
+        self.h_mode.addItem("Swim paths", "paths")
+        self.h_mode.currentIndexChanged.connect(self._mode_changed)
+        ctl.lay.addWidget(self.h_mode)
+        ctl.lay.addSpacing(8)
         ctl.lay.addWidget(label("Which swims", "SectionTitle"))
         g = QGridLayout()
         self.h_tfrom, self.h_tto = QSpinBox(), QSpinBox()
@@ -165,8 +172,14 @@ class ResultsPage(QWidget):
         self.animal_label = label("Animal")
         ctl.lay.addWidget(self.animal_label)
         ctl.lay.addWidget(self.h_animal)
+        self.h_trial_label = label("Swim")
+        self.h_trial = QComboBox()
+        self.h_trial.currentIndexChanged.connect(self.draw_heatmap)
+        ctl.lay.addWidget(self.h_trial_label)
+        ctl.lay.addWidget(self.h_trial)
         ctl.lay.addSpacing(8)
-        ctl.lay.addWidget(label("Look", "SectionTitle"))
+        self.look_title = label("Look", "SectionTitle")
+        ctl.lay.addWidget(self.look_title)
         g2 = QGridLayout()
         self.h_grid = QSpinBox()
         self.h_grid.setRange(5, 300)
@@ -185,7 +198,13 @@ class ResultsPage(QWidget):
         g2.addWidget(self.h_auto, 1, 0, 1, 2)
         g2.addWidget(label("Maximum"), 2, 0)
         g2.addWidget(self.h_max, 2, 1)
-        ctl.lay.addLayout(g2)
+        self.look = QWidget()
+        self.look.setLayout(g2)
+        g2.setContentsMargins(0, 0, 0, 0)
+        ctl.lay.addWidget(self.look)
+        self.paths_hint = label("Each swim is coloured by its strategy. Pick one swim to see where it "
+                                "started (green circle) and ended (square).", "Hint", wrap=True)
+        ctl.lay.addWidget(self.paths_hint)
         ctl.lay.addStretch(1)
         save = QPushButton("Save Image…")
         save.clicked.connect(self.save_heatmap)
@@ -194,7 +213,20 @@ class ResultsPage(QWidget):
         self.h_holder = Card(padding=8)
         lay.addWidget(self.h_holder, 1)
         self.h_canvas = None
+        self._has_days = False
+        self._mode_changed()
         return w
+
+    def _paths_mode(self) -> bool:
+        return self.h_mode.currentData() == "paths"
+
+    def _mode_changed(self, *_):
+        paths = self._paths_mode()
+        for w in (self.look_title, self.look):
+            w.setVisible(not paths)
+        for w in (self.h_trial_label, self.h_trial, self.paths_hint):
+            w.setVisible(paths)
+        self.draw_heatmap()
 
     # ---------------------------------------------------------- populate
     def show_results(self, sets):
@@ -267,8 +299,14 @@ class ResultsPage(QWidget):
         self.trend.draw_idle()
 
     def _fill_table(self, results):
-        heads = ["Trial", "Animal / file", "Strategy", "Score", "Latency (s)", "Distance", "Velocity", "IPE",
-                 "Heading error (°)"]
+        has_day = any(r.day for r in results)
+        has_entropy = any(r.metrics.get("entropy") is not None for r in results)
+        heads = (["Day"] if has_day else []) + ["Trial", "Animal / file", "Strategy", "Score", "Latency (s)",
+                                                "Distance", "Velocity", "IPE", "Heading error (°)"]
+        if has_entropy:
+            heads.append("Entropy")
+        name_col = heads.index("Animal / file")
+        strat_col = heads.index("Strategy")
         self.model.clear()
         self.model.setHorizontalHeaderLabels(heads)
         for idx, r in enumerate(results):
@@ -279,18 +317,23 @@ class ResultsPage(QWidget):
                     (r.score, r.score if r.score != "" else -1), (f"{m['latency']:.1f}", m["latency"]),
                     (f"{m['total_distance']:.0f}", m["total_distance"]), (f"{m['velocity']:.1f}", m["velocity"]),
                     (f"{m['ipe']:.0f}", m["ipe"]), (f"{m['heading_avg']:.1f}", m["heading_avg"])]
+            if has_day:
+                vals.insert(0, (r.day or "", r.day or 0))
+            if has_entropy:
+                e = m.get("entropy")
+                vals.append(("" if e is None else f"{e:.2f}", -1e9 if e is None else e))
             row = []
             for c, (text, key) in enumerate(vals):
                 it = QStandardItem(str(text))
                 it.setData(key, Qt.UserRole + 1)
                 it.setData(idx, Qt.UserRole + 2)
-                if c == 2:
+                if c == strat_col:
                     col = QColor(STRATEGY_COLOURS.get(r.final_strategy, "#999"))
                     it.setForeground(col)
                     f = it.font()
                     f.setBold(True)
                     it.setFont(f)
-                if c not in (1, 2):
+                if c not in (name_col, strat_col):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 row.append(it)
             self.model.appendRow(row)
@@ -307,7 +350,8 @@ class ResultsPage(QWidget):
         r = self._result_at(cur)
         if not r:
             return
-        self.path_title.setText(f"{r.trial.label} · trial {r.trial_number}: {r.final_strategy}")
+        day = f"day {r.day} · " if r.day else ""
+        self.path_title.setText(f"{r.trial.label} · {day}trial {r.trial_number}: {r.final_strategy}")
         self.path_view.set_path(r.xs, r.ys, STRATEGY_COLOURS.get(r.final_strategy))
 
     # ---------------------------------------------------------- review
@@ -338,6 +382,7 @@ class ResultsPage(QWidget):
         self.h_tfrom.setValue(1)
         self.h_tto.setValue(max(nums))
         has_days = bool(days)
+        self._has_days = has_days
         for w in (self.day_label, self.day_to_label, self.h_dfrom, self.h_dto):
             w.setVisible(has_days)
         if has_days:
@@ -355,22 +400,70 @@ class ResultsPage(QWidget):
             w.blockSignals(False)
 
     def _heatmap_title(self):
+        if self._paths_mode():
+            r = self.h_trial.currentData()
+            if r is not None:
+                r = self.sets[self.current][2][r]
+                day = f" · day {r.day}" if r.day else ""
+                return f"{r.trial.label}{day} · trial {r.trial_number} · {r.final_strategy}"
         parts = [f"Trials {self.h_tfrom.value()}–{self.h_tto.value()}"]
-        if self.h_dfrom.isVisible():
+        if self._has_days:
             parts.insert(0, f"Days {self.h_dfrom.value()}–{self.h_dto.value()}")
         a = self.h_animal.currentData()
         if a is not None:
             parts.append(str(a))
         return " · ".join(parts)
 
+    def _matching(self):
+        """Indexes of the results that pass the trial / day / animal filters."""
+        results = self.sets[self.current][2]
+        t0, t1 = self.h_tfrom.value(), self.h_tto.value()
+        d0, d1 = self.h_dfrom.value(), self.h_dto.value()
+        a = self.h_animal.currentData()
+        out = []
+        for i, r in enumerate(results):
+            if not (t0 <= r.trial_number <= t1):
+                continue
+            if self._has_days and r.day and not (d0 <= r.day <= d1):
+                continue
+            if a is not None and r.trial.animal != a:
+                continue
+            out.append(i)
+        return out
+
+    def _refresh_trial_list(self):
+        """Fill the Swim list with the swims that match the filters, keeping the current pick."""
+        results = self.sets[self.current][2]
+        keep = self.h_trial.currentData()
+        idxs = self._matching()
+        self.h_trial.blockSignals(True)
+        self.h_trial.clear()
+        self.h_trial.addItem(f"All matching swims ({len(idxs)})", None)
+        for i in idxs:
+            r = results[i]
+            day = f"day {r.day} · " if r.day else ""
+            self.h_trial.addItem(f"{r.trial.label} · {day}trial {r.trial_number} — {r.final_strategy}", i)
+        pos = self.h_trial.findData(keep) if keep is not None else 0
+        self.h_trial.setCurrentIndex(max(0, pos))
+        self.h_trial.blockSignals(False)
+
     def _make_figure(self, dark):
         exp = self.state.experiment
         if not exp or not self.sets:
             return None
         geom = self.sets[self.current][1]
+        if self._paths_mode():
+            results = self.sets[self.current][2]
+            pick = self.h_trial.currentData()
+            chosen = [results[pick]] if pick is not None else [results[i] for i in self._matching()]
+            paths = [(r.xs, r.ys, STRATEGY_COLOURS.get(r.final_strategy, "#999"), r.final_strategy)
+                     for r in chosen]
+            return paths_figure(paths, title=self._heatmap_title(), centre=(geom.centre_x, geom.centre_y),
+                                diameter=geom.maze_diameter, goal=(geom.goal_x, geom.goal_y),
+                                goal_diameter=geom.goal_diameter, dark=dark)
         a = self.h_animal.currentData()
         xs, ys = collect_points(exp, trials=(self.h_tfrom.value(), self.h_tto.value()),
-                                days=(self.h_dfrom.value(), self.h_dto.value()) if self.h_dfrom.isVisible() else None,
+                                days=(self.h_dfrom.value(), self.h_dto.value()) if self._has_days else None,
                                 animals={a} if a is not None else None)
         return heatmap_figure(xs, ys, grid_size=self.h_grid.value(),
                               max_value=None if self.h_auto.isChecked() else self.h_max.value(),
@@ -378,6 +471,10 @@ class ResultsPage(QWidget):
                               diameter=geom.maze_diameter, dark=dark)
 
     def draw_heatmap(self, *_):
+        if not self.sets:
+            return
+        if self._paths_mode():
+            self._refresh_trial_list()
         fig = self._make_figure(theme.current().dark)
         if fig is None:
             return
@@ -389,7 +486,8 @@ class ResultsPage(QWidget):
 
     def save_heatmap(self):
         out = self.state.output_dir or Path.home()
-        name = "heatmap " + self._heatmap_title().replace("·", "-").replace("–", "-") + ".png"
+        kind = "swim paths " if self._paths_mode() else "heatmap "
+        name = kind + self._heatmap_title().replace("·", "-").replace("–", "-") + ".png"
         path, _ = QFileDialog.getSaveFileName(self, "Save heatmap", str(out / name), "PNG image (*.png)")
         if path:
             self._make_figure(False).savefig(path, dpi=300)

@@ -163,6 +163,11 @@ class MazePage(QWidget):
         opts.lay.addWidget(label("Options", "SectionTitle"))
         self.truncate = QCheckBox("Stop each trial when the animal reaches the goal")
         opts.lay.addWidget(self.truncate)
+        self.entropy = QCheckBox("Calculate entropy (how spread out the search is around the goal)")
+        self.entropy.setToolTip("Adds an Entropy value for each trial: low when the search is tight and centred "
+                                "on the goal, high when it is spread out or far from it. It does not change "
+                                "which strategy a trial gets.")
+        opts.lay.addWidget(self.entropy)
         opts.lay.addWidget(label("Review trials by hand"))
         self.review = QComboBox()
         self.review.addItem("No, classify everything automatically", "none")
@@ -208,6 +213,7 @@ class MazePage(QWidget):
                   self.thigmo):
             w.valueChanged.connect(self._changed)
         self.truncate.toggled.connect(self._changed)
+        self.entropy.toggled.connect(self._changed)
         self.review.currentIndexChanged.connect(self._changed)
         state.experimentChanged.connect(self.refresh_data)
         state.paramsChanged.connect(self._show_params)
@@ -228,6 +234,7 @@ class MazePage(QWidget):
         self.chaining.setValue(s.chaining_width)
         self.thigmo.setValue(s.thigmotaxis_zone)
         self.truncate.setChecked(s.truncate_at_goal)
+        self.entropy.setChecked(s.calculate_entropy)
         for row in list(self.extra_rows):
             self._remove_goal(row, update=False)
         for gl in s.extra_goals:
@@ -242,6 +249,7 @@ class MazePage(QWidget):
             maze_diameter=self.maze_d.value(), centre_x=self.cx.value(), centre_y=self.cy.value(),
             corridor_width=self.corridor.value(), chaining_width=self.chaining.value(),
             thigmotaxis_zone=self.thigmo.value(), truncate_at_goal=self.truncate.isChecked(),
+            calculate_entropy=self.entropy.isChecked(),
             extra_goals=[r.goal() for r in self.extra_rows])
 
     def _changed(self, *_):
